@@ -90,7 +90,66 @@ repository itself is in the file LICENSE.
               Foundations terms of use.
 
 --------------------------------------------------------------------------------
-5. Python packages (installed at build time, not included in this repository)
+5. anatomix (3D voxel-wise feature extractor)
+
+   anatomix_network.py is a copy of anatomix/model/network.py (the U-Net
+   definition). The weights (anatomix.pth) are NOT part of this repository;
+   pre_download/download_models.py downloads them from Hugging Face.
+
+   Source:    https://github.com/neel-dey/anatomix
+   Weights:   https://huggingface.co/neeldey/anatomix
+   License:   MIT License
+
+              Copyright 2024 Neel Dey
+
+              Permission is hereby granted, free of charge, to any person obtaining a copy of
+              this software and associated documentation files (the "Software"), to deal in
+              the Software without restriction, including without limitation the rights to
+              use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+              of the Software, and to permit persons to whom the Software is furnished to do
+              so, subject to the following conditions:
+
+              The above copyright notice and this permission notice shall be included in all
+              copies or substantial portions of the Software.
+
+              THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+              IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+              FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+              AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+              LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+              OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+              SOFTWARE.
+
+--------------------------------------------------------------------------------
+6. DISA (LC2 implementation)
+
+   The LC2 class in metrics_utils.py is taken from DISA's lc2.py.
+
+   Source:    https://github.com/ImFusionGmbH/DISA-universal-multimodal-registration
+   License:   MIT License
+
+              Copyright (c) 2023 ImFusion GmbH
+
+              Permission is hereby granted, free of charge, to any person obtaining a copy
+              of this software and associated documentation files (the "Software"), to deal
+              in the Software without restriction, including without limitation the rights
+              to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+              copies of the Software, and to permit persons to whom the Software is
+              furnished to do so, subject to the following conditions:
+
+              The above copyright notice and this permission notice shall be included in all
+              copies or substantial portions of the Software.
+
+              THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+              IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+              FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+              AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+              LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+              OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+              SOFTWARE.
+
+--------------------------------------------------------------------------------
+7. Python packages (installed at build time, not included in this repository)
 
    PyTorch, torchvision (BSD-style), transformers, huggingface_hub (Apache 2.0),
    SimpleITK (Apache 2.0), NumPy (BSD), scikit-image (BSD), scikit-learn (BSD),

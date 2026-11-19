@@ -33,6 +33,7 @@ COPY --chown=user:user helpers.py /opt/app/
 COPY --chown=user:user metrics_utils.py /opt/app/
 COPY --chown=user:user evaluate.py /opt/app/
 COPY --chown=user:user similarity_models.py /opt/app/
+COPY --chown=user:user anatomix_network.py /opt/app/
 
 # uncomment to compute embeddings inside this image Include for precompute run
 # COPY --chown=user:user precompute_ground_truth_embeddings.py /opt/app/

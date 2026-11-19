@@ -17,6 +17,10 @@ DINOv3 License; see third_party_licenses/DINOv3_LICENSE.txt and NOTICE.
 MedSigLIP: loaded via `transformers.AutoModel` (see load_similarity_models
 and MEDSIGLIP_MODEL_ID below) — a gated Hugging Face model.
 
+anatomix: 3D U-Net giving a 16-dim feature vector per voxel (model definition
+in anatomix_network.py, weights from Hugging Face neeldey/anatomix). Used as
+an alternative to MedSigLIP: the MedSigLIP parts are commented out below.
+
 The combined `SimilarityModels` class is what evaluate.py actually calls;
 the two backbones are otherwise independent of each other.
 """
@@ -34,6 +38,8 @@ import torch
 import torch.nn.functional as F
 import torch.nn.init
 from torch import Tensor, nn
+
+from anatomix_network import Unet
 
 logger = logging.getLogger("similarity_models")
 
@@ -963,9 +969,24 @@ MEDSIGLIP_MODEL_ID = "google/medsiglip-448"
 MEDSIGLIP_IMAGE_SIZE = (448, 448)
 MEDSIGLIP_WINDOW_CLIPS = ((-1024.0, 1024.0), (-135.0, 215.0), (0.0, 80.0))
 
+# anatomix expects inputs scaled to [0, 1]. A fixed HU window (instead of
+# per-volume min-max) so reference and prediction get the same mapping.
+ANATOMIX_HU_CLIP = (-1024.0, 3071.0)
+# 4 downsamplings -> each side must be divisible by 2**4.
+ANATOMIX_DIVISOR = 16
+# Features are average-pooled into ANATOMIX_POOL^3 voxel patches before the
+# comparison, so small misalignments between reference and prediction don't
+# count. Patches less than half inside the mask are ignored. The reference's
+# mean patch feature is subtracted from both before the cosine: pooled
+# features share a large common component, which otherwise squeezes every
+# score into ~0.99-1.0.
+ANATOMIX_POOL = 8
+ANATOMIX_MIN_MASK_FRACTION = 0.5
+
 @dataclass
 class SimilarityModels:
-    medsiglip_visual: torch.nn.Module
+    # medsiglip_visual: torch.nn.Module
+    anatomix_visual: torch.nn.Module
     flexict_visual: torch.nn.Module
     device: str = "cuda"
     batch_size: int = 16
@@ -1040,6 +1061,41 @@ class SimilarityModels:
                 embeddings.append(feat.float())
         return torch.cat(embeddings, dim=0)
 
+    def _embed_anatomix(self, volume: np.ndarray, mask: Optional[np.ndarray] = None) -> torch.Tensor:
+        """Dense anatomix features, [16, D, H, W] at the input resolution."""
+        volume = self._apply_mask(volume, mask)
+        lo, hi = ANATOMIX_HU_CLIP
+        x = torch.from_numpy(volume.astype(np.float32)).to(self.device)
+        x = (x.clamp(lo, hi) - lo) / (hi - lo)
+        shape = x.shape
+        pad = [(-s) % ANATOMIX_DIVISOR for s in shape]
+        # F.pad takes the last dim first; pad with 0 (= air after scaling)
+        x = F.pad(x, (0, pad[2], 0, pad[1], 0, pad[0]), value=0.0)
+        x = x.unsqueeze(0).unsqueeze(0)  # [1, 1, D, H, W]
+        with torch.inference_mode():
+            feat = self.anatomix_visual(x.to(self.dtype))[0]
+        return feat[:, : shape[0], : shape[1], : shape[2]]
+
+    def _anatomix_cosine_similarity(
+        self, reference: np.ndarray, prediction: np.ndarray, mask: Optional[np.ndarray] = None,
+    ) -> float:
+        """Cosine similarity of patch-pooled, centered anatomix features,
+        averaged over the patches inside the mask."""
+        if mask is None:
+            mask = np.ones(reference.shape, dtype=bool)
+        m = torch.from_numpy(mask.astype(np.float32)).to(self.device)[None]  # [1, D, H, W]
+        # Masked average pool: only voxels inside the mask contribute to a patch.
+        pool = partial(F.avg_pool3d, kernel_size=ANATOMIX_POOL, ceil_mode=True)
+        m_pooled = pool(m)
+        pooled = []
+        for volume in (reference, prediction):
+            feat = F.normalize(self._embed_anatomix(volume, mask).float(), dim=0)  # unit norm per voxel
+            pooled.append(pool(feat * m) / m_pooled.clamp_min(1e-6))
+        keep = m_pooled[0] >= ANATOMIX_MIN_MASK_FRACTION
+        ref_mean = pooled[0][:, keep].mean(dim=1)[:, None, None, None]
+        cs_map = F.cosine_similarity(pooled[0] - ref_mean, pooled[1] - ref_mean, dim=0)  # [D', H', W']
+        return float(cs_map[keep].mean().item())
+
     def _embed_flexict(self, volume: np.ndarray, mask: Optional[np.ndarray] = None) -> torch.Tensor:
         x = self._prepare_flexict(volume, mask)
         with torch.inference_mode():
@@ -1049,28 +1105,34 @@ class SimilarityModels:
     def cosine_similarity(
         self, reference: np.ndarray, prediction: np.ndarray, mask: Optional[np.ndarray] = None,
     ) -> Tuple[float, float]:
-        """Return cosine similarity from MedSigLIP (2D, per-slice cosine similarity across slices) and FlexiCT-3D (whole-volume).
+        """Return cosine similarity from anatomix (voxel-wise, mean over mask) and FlexiCT-3D (whole-volume).
+        (MedSigLIP (2D, per-slice) is commented out.)
 
         If `mask` is given (same shape as reference/prediction), both volumes
         are masked to air outside the FOV before embedding, so out-of-field
         background doesn't dilute the similarity score.
         """
-        ref_ms = self._embed_medsiglip(reference, mask)
-        pred_ms = self._embed_medsiglip(prediction, mask)
-        cs_ms = F.cosine_similarity(ref_ms, pred_ms, dim=-1).mean().item()
+        # ref_ms = self._embed_medsiglip(reference, mask)
+        # pred_ms = self._embed_medsiglip(prediction, mask)
+        # cs_ms = F.cosine_similarity(ref_ms, pred_ms, dim=-1).mean().item()
+        cs_anatomix = self._anatomix_cosine_similarity(reference, prediction, mask)
 
         ref_flexict = self._embed_flexict(reference, mask)
         pred_flexict = self._embed_flexict(prediction, mask)
         cs_flexict = F.cosine_similarity(ref_flexict, pred_flexict, dim=-1).mean().item()
-        return float(cs_ms), float(cs_flexict)
+        # return float(cs_ms), float(cs_flexict)
+        return float(cs_anatomix), float(cs_flexict)
 
     def embed_reference(self, volume: np.ndarray, mask: Optional[np.ndarray] = None) -> Dict[str, np.ndarray]:
         """Embed a ground-truth volume once, so the result can be saved to disk
         and reused across every evaluation run instead of recomputing it per
         submission. See precompute_ground_truth_embeddings.py.
+
+        anatomix is not cached here: its dense per-voxel features are 16x the
+        volume size, so the reference is embedded on every run instead.
         """
         return {
-            "medsiglip": self._embed_medsiglip(volume, mask).cpu().numpy(),
+            # "medsiglip": self._embed_medsiglip(volume, mask).cpu().numpy(),
             "flexict": self._embed_flexict(volume, mask).cpu().numpy(),
         }
 
@@ -1079,56 +1141,73 @@ class SimilarityModels:
         ref_embeddings: Dict[str, np.ndarray],
         prediction: np.ndarray,
         mask: Optional[np.ndarray] = None,
+        reference: Optional[np.ndarray] = None,
     ) -> Tuple[float, float]:
         """Like cosine_similarity, but takes a precomputed reference embedding
         (from embed_reference) instead of re-embedding the ground truth.
+        anatomix has no precomputed embedding, so it needs the `reference`
+        volume itself.
 
         `mask`, if given, is applied to `prediction` only — the reference
         embedding was already masked (or not) when it was precomputed, so
         this must match whatever precompute_ground_truth_embeddings.py used.
         """
-        if "medsiglip" not in ref_embeddings:
-            raise KeyError(
-                "gt_embeddings.npz has no 'medsiglip' entry Re-run "
-                "precompute_ground_truth_embeddings.py to regenerate it."
-            )
-        ref_ms = torch.from_numpy(ref_embeddings["medsiglip"]).to(self.device)
-        pred_ms = self._embed_medsiglip(prediction, mask)
-        if ref_ms.shape != pred_ms.shape:
-            raise ValueError(
-                f"Cached MedSigLIP reference embedding has shape {tuple(ref_ms.shape)}, "
-                f"but this run's prediction embeds to {tuple(pred_ms.shape)}. This means "
-                "gt_embeddings.npz was precomputed with a incompatible embedding "
-                "re-run precompute_ground_truth_embeddings.py to regenerate it."
-            )
-        cs_ms = F.cosine_similarity(ref_ms, pred_ms, dim=-1).mean().item()
+        # if "medsiglip" not in ref_embeddings:
+        #     raise KeyError(
+        #         "gt_embeddings.npz has no 'medsiglip' entry Re-run "
+        #         "precompute_ground_truth_embeddings.py to regenerate it."
+        #     )
+        # ref_ms = torch.from_numpy(ref_embeddings["medsiglip"]).to(self.device)
+        # pred_ms = self._embed_medsiglip(prediction, mask)
+        # if ref_ms.shape != pred_ms.shape:
+        #     raise ValueError(
+        #         f"Cached MedSigLIP reference embedding has shape {tuple(ref_ms.shape)}, "
+        #         f"but this run's prediction embeds to {tuple(pred_ms.shape)}. This means "
+        #         "gt_embeddings.npz was precomputed with a incompatible embedding "
+        #         "re-run precompute_ground_truth_embeddings.py to regenerate it."
+        #     )
+        # cs_ms = F.cosine_similarity(ref_ms, pred_ms, dim=-1).mean().item()
+        if reference is None:
+            raise ValueError("anatomix needs the reference volume (pass reference=...).")
+        cs_anatomix = self._anatomix_cosine_similarity(reference, prediction, mask)
 
         ref_flexict = torch.from_numpy(ref_embeddings["flexict"]).to(self.device)
         pred_flexict = self._embed_flexict(prediction, mask)
         cs_flexict = F.cosine_similarity(ref_flexict, pred_flexict, dim=-1).mean().item()
-        return float(cs_ms), float(cs_flexict)
+        # return float(cs_ms), float(cs_flexict)
+        return float(cs_anatomix), float(cs_flexict)
 
 
 
 def load_similarity_models(
         flexict_checkpoint_path: Optional[str] = None,
         medsiglip_cache_dir: Optional[str] = "/opt/app/model_weights",
+        anatomix_checkpoint_path: Optional[str] = None,
         device: str = "cuda",
         dtype: Optional[str] = None,
         ) -> SimilarityModels:
-    from transformers import AutoModel
-
-    medsiglip_source = os.environ.get("MEDSIGLIP_LOCAL_DIR") or MEDSIGLIP_MODEL_ID
-    medsiglip_model = AutoModel.from_pretrained(
-        medsiglip_source,
-        cache_dir=medsiglip_cache_dir if not os.environ.get("MEDSIGLIP_LOCAL_DIR") else None,
-    )
+    # from transformers import AutoModel
+    #
+    # medsiglip_source = os.environ.get("MEDSIGLIP_LOCAL_DIR") or MEDSIGLIP_MODEL_ID
+    # medsiglip_model = AutoModel.from_pretrained(
+    #     medsiglip_source,
+    #     cache_dir=medsiglip_cache_dir if not os.environ.get("MEDSIGLIP_LOCAL_DIR") else None,
+    # )
 
     dtype_name = dtype or os.environ.get("EMBED_DTYPE", "float16")
     torch_dtype = {"float32": torch.float32, "float16": torch.float16}[dtype_name]
 
-    medsiglip_visual = medsiglip_model.vision_model.to(device=device, dtype=torch_dtype).eval()
-    for p in medsiglip_visual.parameters():
+    # medsiglip_visual = medsiglip_model.vision_model.to(device=device, dtype=torch_dtype).eval()
+    # for p in medsiglip_visual.parameters():
+    #     p.requires_grad = False
+
+    anatomix_checkpoint_path = anatomix_checkpoint_path or os.environ.get(
+        "ANATOMIX_CHECKPOINT", "/opt/app/model_weights/anatomix/anatomix.pth"
+    )
+    anatomix_visual = Unet(dimension=3, input_nc=1, output_nc=16, num_downs=4, ngf=16)
+    anatomix_visual.load_state_dict(torch.load(anatomix_checkpoint_path, map_location="cpu"), strict=True)
+    anatomix_visual = anatomix_visual.to(device=device, dtype=torch_dtype).eval()
+    for p in anatomix_visual.parameters():
         p.requires_grad = False
 
     flexict_visual = Flexi_CT_3D(checkpoint_path=flexict_checkpoint_path, device=device).to(torch_dtype).eval()
@@ -1136,7 +1215,8 @@ def load_similarity_models(
         p.requires_grad = False
 
     return SimilarityModels(
-        medsiglip_visual=medsiglip_visual,
+        # medsiglip_visual=medsiglip_visual,
+        anatomix_visual=anatomix_visual,
         flexict_visual=flexict_visual,
         device=device,
         dtype=torch_dtype,

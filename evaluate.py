@@ -61,6 +61,7 @@ from metrics_utils import (
     calculate_mae,
     calculate_nmi,
     calculate_psnr,
+    calculate_lc2
 )
 
 logger = logging.getLogger("evaluate")
@@ -121,6 +122,7 @@ def get_similarity_models():
             device='cuda',
             flexict_checkpoint_path=str(MODEL_WEIGHTS_DIR / "flexict" / "3D_final_model.pth"),
             medsiglip_cache_dir=str(MODEL_WEIGHTS_DIR),
+            anatomix_checkpoint_path=str(MODEL_WEIGHTS_DIR / "anatomix" / "anatomix.pth"),
             )
     return SIMILARITY_MODELS
 # ----------------------
@@ -214,8 +216,10 @@ def main():
             "mae": mean(result["mae"] for result in metrics["results"]),
             "psnr": mean(result["psnr"] for result in metrics["results"]),
             "nmi": mean(result["nmi"] for result in metrics["results"]),
-            "ncc": mean(result["ncc"] for result in metrics["results"]),
-            "cs_medsiglip": mean(result["cs_medsiglip"] for result in metrics["results"]),
+            # "ncc": mean(result["ncc"] for result in metrics["results"]),
+            "lc2": mean(result["lc2"] for result in metrics["results"]),
+            # "cs_medsiglip": mean(result["cs_medsiglip"] for result in metrics["results"]),
+            "cs_anatomix": mean(result["cs_anatomix"] for result in metrics["results"]),
             "cs_flexict": mean(result["cs_flexict"] for result in metrics["results"])
         }
 
@@ -236,19 +240,25 @@ def evaluate_pair(
 
     mae = calculate_mae(ground_truth_ct_def, prediction, mask)
     psnr = calculate_psnr(ground_truth_ct_def, prediction, mask, data_range=4095.0)
-    nmi = calculate_nmi(ground_truth_cbct_rtk, prediction)
-    ncc = calculate_cc(ground_truth_cbct_rtk, prediction)
+    nmi = calculate_nmi(ground_truth_cbct_rtk, prediction, mask)
+    # ncc = calculate_cc(ground_truth_cbct_rtk, prediction, mask)
+    lc2 = calculate_lc2(ground_truth_cbct_rtk, prediction, mask)
 
     if ref_embeddings is not None:
-        cs_medsiglip, cs_flexict = similarity_models.cosine_similarity_from_ref_embeddings(ref_embeddings, prediction, mask)
+        # cs_medsiglip, cs_flexict = similarity_models.cosine_similarity_from_ref_embeddings(ref_embeddings, prediction, mask)
+        cs_anatomix, cs_flexict = similarity_models.cosine_similarity_from_ref_embeddings(
+            ref_embeddings, prediction, mask, reference=ground_truth_ct_def)
     else:
-        cs_medsiglip, cs_flexict =  0, 0 # similarity_models.cosine_similarity(ground_truth_ct_def, prediction, mask)
+        # cs_medsiglip, cs_flexict =  0, 0 # similarity_models.cosine_similarity(ground_truth_ct_def, prediction, mask)
+        cs_anatomix, cs_flexict =  0, 0 # similarity_models.cosine_similarity(ground_truth_ct_def, prediction, mask)
     return {
         "mae": float(mae),
         "psnr": float(psnr),
         "nmi": float(nmi),
-        "ncc": float(ncc),
-        "cs_medsiglip": float(cs_medsiglip),
+        # "ncc": float(ncc),
+        "lc2": float(lc2),
+        # "cs_medsiglip": float(cs_medsiglip),
+        "cs_anatomix": float(cs_anatomix),
         "cs_flexict": float(cs_flexict),
     }
 
@@ -349,8 +359,10 @@ def process(job):
         "mae": metrics["mae"],
         "psnr": metrics["psnr"],
         "nmi": metrics["nmi"],
-        "ncc": metrics["ncc"],
-        "cs_medsiglip": metrics["cs_medsiglip"],
+        # "ncc": metrics["ncc"],
+        "lc2": metrics["lc2"],
+        # "cs_medsiglip": metrics["cs_medsiglip"],
+        "cs_anatomix": metrics["cs_anatomix"],
         "cs_flexict": metrics["cs_flexict"],
     }
 
