@@ -53,7 +53,7 @@ The source code of the evaluation container for the
 
 For every submitted volume the container computes classic image-similarity
 metrics and two perceptual similarity scores based on pre-trained medical
-foundation models (MedSigLIP and FlexiCT-3D).
+foundation models (anatomix and FlexiCT-3D).
 
 
 <!-- METRICS -->
@@ -80,33 +80,36 @@ These metrics ask whether the reconstructed Hounsfield units are correct, which 
 
 These metrics check that the reconstruction is **spatially faithful to the original CBCT anatomy**, catching distortion, warping, or hallucinated structure independently of absolute intensity. Because they compare the reconstruction against the CBCT it was derived from (reconstructed via RTK for real and simulated cases), they are unaffected by the CT-CBCT registration mismatch above.
 
-* **Normalized Cross-Correlation (NCC)**: measures linear intensity correspondence and structural alignment (Pearson correlation). Higher is better.
+* **Linear Correlation of Linear Combination (LC2)**: measures how well the reconstructed CBCT can be explained, patch by patch, as a linear combination of the reconstruction's intensity and its gradient magnitude. This makes it robust to the intensity differences expected between a reconstruction and its source CBCT. Both volumes are z-scored inside the FOV mask. higher is better.
 * **Normalized Mutual Information (NMI)**: measures shared information between images without assuming a linear intensity relationship, which makes it robust to the intensity differences expected between a reconstruction and its source CBCT (256 histogram bins). Higher is better.
 
-Both are computed over the whole volume. As the reconstructed CBCT can carry artifacts such as saturation and streak artifacts, these metrics will also reward images that reproduce those artifacts. The combination of groups is therefore important, which leads to the third group.
+Both are computed inside the FOV mask. As the reconstructed CBCT can carry artifacts such as saturation and streak artifacts, these metrics will also reward images that reproduce those artifacts. The combination of groups is therefore important, which leads to the third group.
 
 #### 3. Perceptual similarity -- *vs. deformed planning CT*
 
 Intensity and geometry metrics can both look healthy while a reconstruction still carries **streaking, residual scatter shading, or texture artifacts** that would make it clinically unusable. Deep feature embeddings are sensitive to exactly these failures. Each metric is the **cosine similarity** between embeddings of the reconstruction and the reference (1.0 = identical embedding).
 
-* **CS_MedSigLIP**: cosine similarity of embeddings from the frozen MedSigLIP vision encoder ([`google/medsiglip-448`](https://huggingface.co/google/medsiglip-448)), computed on **axial slices** and averaged across all slices to give the per-case score. Each slice is clipped to three CT windows (HU -1024..1024, -135..215, 0..80), stacked as an RGB image, resized to **448 x 448** (bicubic) and normalized per the encoder's specification. Higher is better.
-* **CS_FlexiCT**: cosine similarity of embeddings from the frozen [FlexiCT-3D](https://github.com/ricklisz/FlexiCT) encoder, computed on the **whole volume**. The volume is clipped to -1000..1000 HU, z-scored, resized to a **128 x 128 x 128** cube (trilinear) and embedded once. Higher is better.
+Shared preprocessing: everything outside the FOV mask is set to air (-1024 HU), and both volumes are resampled (trilinear) to one **192 x 192 x 192** cube that both encoders see. The cube is divided into **8 x 8 x 8 voxel patches** (24 x 24 x 24 patches). For each patch, the features are averaged with the fraction of each voxel / token inside the mask as weight; patches that are less than half inside the mask are ignored. The reference's mean patch feature is subtracted from both volumes, and the score is the mean cosine similarity over the remaining patches.
 
-For the perceptual metrics, everything outside the FOV mask is set to air (-1024 HU) before embedding. Both encoders run in **fp16** (`EMBED_DTYPE=float16`); the reference embeddings are precomputed with the same setting.
+* **CS_Anatomix**: dense, voxel-wise features (16) of the frozen [anatomix](https://github.com/neel-dey/anatomix) 3D U-Net, on the cube clipped to -1024..3071 HU and scaled to [0, 1]; averaged within each 8 x 8 x 8 patch. Higher is better.
+* **CS_FlexiCT**: cosine similarity of embeddings from the frozen [FlexiCT-3D](https://github.com/ricklisz/FlexiCT) encoder, computed on the **whole volume**. The volume is clipped to -1000..1000 HU, z-scored, resized to a **128 x 128 x 128** cube (trilinear) and embedded once. Higher is better.
+* **CS_FlexiCT**: patch tokens (864 , one per 8 x 8 x 8 voxels) of the frozen [FlexiCT-3D](https://github.com/ricklisz/FlexiCT) encoder, on the cube clipped to -1000..1000 HU and z-scored. The tokens are compared as they are (no further pooling); the CLS token is not used. Higher is better.
+
+Both encoders run in **fp16** (`EMBED_DTYPE=float16`); the reference features are precomputed with the same setting.
 
 > **The three groups at a glance**
 >
 > | Group | Metrics | Compared against | Captures |
 > | :--- | :--- | :--- | :--- |
 > | **Intensity accuracy** | MAE (HU), PSNR (dB) | Deformed planning CT (inside FOV mask) | HU fidelity for dose calculation |
-> | **Geometric consistency** | NCC, NMI | Reconstructed CBCT | Spatial fidelity, distortion |
-> | **Perceptual similarity** | CS_MedSigLIP, CS_FlexiCT | Deformed planning CT | Artifacts the other two miss |
+> | **Geometric consistency** | LC2, NMI | Reconstructed CBCT (inside FOV mask) | Spatial fidelity, distortion |
+> | **Perceptual similarity** | CS_Anatomix, CS_FlexiCT | Deformed planning CT (inside FOV mask) | Artifacts the other two miss |
 
 The three groups are deliberately complementary: intensity is what dose calculation needs but is hostage to registration error; geometry sidesteps registration but rewards artifacts; perceptual similarity catches the artifacts that slip past both. Only a reconstruction that satisfies all three is clinically convincing.
 
 Every prediction (real and simulated) is scored separately. A prediction must have exactly the same array shape as the ground-truth volume of its case; otherwise it fails.
 
-The container writes six values per case (`mae`, `psnr`, `nmi`, `ncc`, `cs_medsiglip`, `cs_flexict`) and their means over all cases to `metrics.json`.
+The container writes six values per case (`mae`, `psnr`, `nmi`, `lc2`, `cs_anatomix`, `cs_flexict`) and their means over all cases to `metrics.json`.
 
 
 <!-- SUBMISSION FORMAT -->
@@ -132,11 +135,9 @@ In the prediction-only mode of this container (no `predictions.json`), a sanity 
 
 ### Dependencies
 
+MedSigLIP is commented out of download_models.py, so the gated licence is no longer needed:
 * [Docker](https://docs.docker.com/) with an NVIDIA GPU and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/) (the evaluation runs on the GPU).
-* A Hugging Face account that has accepted the [MedSigLIP license](https://huggingface.co/google/medsiglip-448) (the model is gated).
-* Python with `huggingface_hub` and `gdown` to download the model weights (or run `download_models.py` in any environment that has `requirements.txt` installed).
-
-### Installation
+* Python with `huggingface_hub` and `gdown` to download the model weights (or run `download_models.py` in any environment that has `requirements.txt` installed).### Installation
 
 **1. Clone the repo**
 ```sh
@@ -152,7 +153,7 @@ cd pre_download
 python download_models.py
 cd ..
 ```
-This creates `pre_download/model_weights/flexict/3D_final_model.pth` and `pre_download/model_weights/medsiglip/`; the Dockerfile copies them into the image. The container itself runs fully offline.
+This creates pre_download/model_weights/flexict/3D_final_model.pth (FlexiCT-3D, Google Drive) and pre_download/model_weights/anatomix/anatomix.pth (anatomix, Hugging Face); the Dockerfile copies them into the image. The container itself runs fully offline.
 
 **3. Prepare the data**
 
@@ -232,10 +233,10 @@ Environment variables (defaults set in the `Dockerfile`):
 | Variable | Default | Meaning |
 |---|---|---|
 | `EMBED_DTYPE` | `float16` | model precision (`float16` or `float32`); must match the precision of `gt_embeddings.npz` |
-| `MEDSIGLIP_LOCAL_DIR` | `/opt/app/model_weights/medsiglip` | folder with the MedSigLIP weights |
 | `GRAND_CHALLENGE_MAX_WORKERS` | `1` | number of parallel worker processes (each loads its own copy of both models) |
 | `INPUT_DIRECTORY`, `OUTPUT_DIRECTORY`, `GROUND_TRUTH_DIRECTORY`, `MODEL_WEIGHTS_DIR` | container paths | override the default locations when running outside the container |
 
+The perceptual metrics can be switched off with `SIMILARITY_METRICS = False` in `evaluate.py` (used for the phase without them): no models are loaded, `gt_embeddings.npz` is not needed and `metrics.json` contains only `mae`, `psnr`, `nmi` and `lc2`.
 
 <!-- RANKING -->
 ## Ranking
@@ -260,8 +261,8 @@ The same metric groups and ranking procedure are used in both phases; the valida
 | | Validation phase | Test phase |
 | :--- | :--- | :--- |
 | **Intensity** | MAE, PSNR | MAE, PSNR |
-| **Consistency** | NCC, NMI | NCC, NMI |
-| **Perceptual** | --- | CS_MedSigLIP, CS_FlexiCT |
+| **Consistency** | LC2, NMI | LC2, NMI |
+| **Perceptual** | --- | CS_Anatomix , CS_FlexiCT |
 | **Evaluation set** | Validation set (equal split real / synthetic) | Test set (equal split real / synthetic) |
 | **Ranking** | RankThenMean (feedback only) | RankThenMean (official ranking) |
 | **Visibility** | Open leaderboard | Final ranking after the test phase closes |

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Computes MedSigLIP/FlexiCT-3D embeddings for every ground-truth case (see
+# Computes reference embeddings for every ground-truth case (see
 # precompute_ground_truth_embeddings.py) and writes them to
 # ground_truth/<CASE>/gt_embeddings.npz. evaluate.py loads these instead of
 # re-embedding the (fixed) ground truth on every evaluation run.

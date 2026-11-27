@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Precomputes MedSigLIP/FlexiCT-3D embeddings for every ground-truth case.
+"""Precomputes reference embeddings for every ground-truth case.
 
 The ground truth (ground_truth/<CASE>/ct_def_masked.mha) is fixed across
 every algorithm submission, but evaluate.py used to re-embed it on every
@@ -34,6 +34,7 @@ def main() -> None:
     models = load_similarity_models(
         flexict_checkpoint_path=str(MODEL_WEIGHTS_DIR / "flexict" / "3D_final_model.pth"),
         medsiglip_cache_dir=str(MODEL_WEIGHTS_DIR / "medsiglip"),
+        anatomix_checkpoint_path=str(MODEL_WEIGHTS_DIR / "anatomix" / "anatomix.pth"),
         device="cuda",
     )
 

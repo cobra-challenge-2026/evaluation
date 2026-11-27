@@ -47,12 +47,12 @@ def pre_download():
 
     # A flat local folder (not the Hugging Face cache layout): the container
     # points MEDSIGLIP_LOCAL_DIR at it and runs fully offline.
-    print(f"Downloading MedSigLIP weights ({MEDSIGLIP_MODEL_ID})...")
-    snapshot_download(
-        MEDSIGLIP_MODEL_ID,
-        local_dir=MEDSIGLIP_DIR,
-        allow_patterns=["*.json", "*.safetensors*"],
-    )
+    #print(f"Downloading MedSigLIP weights ({MEDSIGLIP_MODEL_ID})...")
+    #snapshot_download(
+    #    MEDSIGLIP_MODEL_ID,
+    #    local_dir=MEDSIGLIP_DIR,
+    #    allow_patterns=["*.json", "*.safetensors*"],
+    #)
 
     print("Downloading anatomix weights...")
     hf_hub_download(ANATOMIX_REPO_ID, "anatomix.pth", local_dir=ANATOMIX_DIR)

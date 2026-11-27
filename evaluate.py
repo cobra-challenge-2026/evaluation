@@ -25,10 +25,13 @@ Any container that shows the same behaviour will do, this is purely an example o
 Reference the documentation to get details on the runtime environment on the platform:
 https://grand-challenge.org/documentation/runtime-environment/
 
-The evaluation method runs inside the evaluation container on Grand Challenge. For every submitted prediction (`<CASE>_cbct.mha`) it computes, per case:
-    mae, psnr      vs. the deformed planning CT (ct_def_masked.mha), inside the FOV mask
-    nmi, ncc       vs. the RTK-reconstructed CBCT (cbct_rtk.mha), whole volume
-    cs_medsiglip,cs_flexict cosine similarities vs. the deformed CT
+The evaluation method runs inside the evaluation container on Grand Challenge. 
+Each case should have two submitted predictions (`<CASE>_cbct_real.mha` and `<CASE>_cbct_sim.mha`).
+For every prediction it computes, inside the FOV mask (fov_cbct.mha):
+    mae, psnr      vs. the deformed planning CT (ct_def_masked.mha)
+    nmi, lc2       vs. the RTK-reconstructed CBCT (cbct_rtk.mha); lc2 is the
+                   linear correlation of linear combination  
+    cs_anatomix, cs_flexict cosine similarities vs. the deformed CT
 
 The per-case results and their means ("aggregates") are written to
 /output/metrics.json.
@@ -54,7 +57,6 @@ from helpers import run_prediction_processing, setup_logger, tree
 
 import numpy as np
 
-from similarity_models import SimilarityModels, load_similarity_models
 
 from metrics_utils import (
     calculate_cc,
@@ -108,6 +110,7 @@ MODEL_WEIGHTS_DIR = _resolve_dir(
 )
 
 HAS_PREDICTIONS = True if (INPUT_DIRECTORY / "predictions.json").exists() else False
+SIMILARITY_METRICS = False
 SIMILARITY_MODELS = None
 
 def get_similarity_models():
@@ -117,6 +120,7 @@ def get_similarity_models():
     """
     global SIMILARITY_MODELS
     if SIMILARITY_MODELS is None:
+        from similarity_models import load_similarity_models
         logger.info("Initializing similarity models (this should only happen once per worker)...")
         SIMILARITY_MODELS = load_similarity_models(
             device='cuda',
@@ -211,16 +215,19 @@ def main():
 
     # We have the results per prediction, we can aggregate the results and
     # generate an overall score(s) for this submission
+    metric_keys = [ "mae", "psnr", "nmi", "lc2" ] # "ncc", 
+
+    if SIMILARITY_METRICS: 
+        metric_keys.extend([
+            # "cs_medsiglip",
+            "cs_anatomix",
+            "cs_flexict",
+        ])
+
     if metrics["results"]:
         metrics["aggregates"] = {
-            "mae": mean(result["mae"] for result in metrics["results"]),
-            "psnr": mean(result["psnr"] for result in metrics["results"]),
-            "nmi": mean(result["nmi"] for result in metrics["results"]),
-            # "ncc": mean(result["ncc"] for result in metrics["results"]),
-            "lc2": mean(result["lc2"] for result in metrics["results"]),
-            # "cs_medsiglip": mean(result["cs_medsiglip"] for result in metrics["results"]),
-            "cs_anatomix": mean(result["cs_anatomix"] for result in metrics["results"]),
-            "cs_flexict": mean(result["cs_flexict"] for result in metrics["results"])
+            key: mean(result[key] for result in metrics["results"])
+            for key in metric_keys
         }
 
     # Make sure to save the metrics
@@ -244,23 +251,24 @@ def evaluate_pair(
     # ncc = calculate_cc(ground_truth_cbct_rtk, prediction, mask)
     lc2 = calculate_lc2(ground_truth_cbct_rtk, prediction, mask)
 
-    if ref_embeddings is not None:
-        # cs_medsiglip, cs_flexict = similarity_models.cosine_similarity_from_ref_embeddings(ref_embeddings, prediction, mask)
-        cs_anatomix, cs_flexict = similarity_models.cosine_similarity_from_ref_embeddings(
-            ref_embeddings, prediction, mask, reference=ground_truth_ct_def)
-    else:
-        # cs_medsiglip, cs_flexict =  0, 0 # similarity_models.cosine_similarity(ground_truth_ct_def, prediction, mask)
-        cs_anatomix, cs_flexict =  0, 0 # similarity_models.cosine_similarity(ground_truth_ct_def, prediction, mask)
-    return {
+    result = {
         "mae": float(mae),
         "psnr": float(psnr),
         "nmi": float(nmi),
         # "ncc": float(ncc),
         "lc2": float(lc2),
-        # "cs_medsiglip": float(cs_medsiglip),
-        "cs_anatomix": float(cs_anatomix),
-        "cs_flexict": float(cs_flexict),
     }
+    if similarity_models is None:
+        return result
+
+    if ref_embeddings is not None:
+        cs_anatomix, cs_flexict = similarity_models.cosine_similarity_from_ref_embeddings(
+            ref_embeddings, prediction, mask)
+    else:
+        cs_anatomix, cs_flexict = 0, 0 # similarity_models.cosine_similarity(ground_truth_ct_def, prediction, mask)
+    result["cs_anatomix"] = float(cs_anatomix)
+    result["cs_flexict"] = float(cs_flexict)
+    return result
 
 def process(job):
     """Processes a single job, looking at the outputs.
@@ -323,23 +331,21 @@ def process(job):
     mask_sitk = SimpleITK.ReadImage(str(case_dir / "fov_cbct.mha"))
     mask = SimpleITK.GetArrayFromImage(mask_sitk) > 0
 
-    similarity_models = get_similarity_models()
+    similarity_models, ref_embeddings = None, None
+    if SIMILARITY_METRICS:
+        from similarity_models import SimilarityModels, load_similarity_models
+        similarity_models = get_similarity_models()
 
-    # Ground truth is fixed across every submission, so if its MedSigLIP/
-    # FlexiCT embeddings were precomputed (see precompute_ground_truth_embeddings.py)
-    # and shipped alongside it in the ground-truth tarball, reuse them here
-    # instead of re-embedding the reference volume on every evaluation run.
-    ref_embeddings_path = case_dir / "gt_embeddings.npz"
-    if ref_embeddings_path.exists():
-        ref_embeddings = dict(np.load(ref_embeddings_path))
-    else:
-        logger.warning(
-            "No precomputed ground-truth embeddings at %s; embedding the "
-            "reference volume on this run instead (see "
-            "precompute_ground_truth_embeddings.py).",
-            ref_embeddings_path,
-        )
-        ref_embeddings = None
+        ref_embeddings_path = case_dir / "gt_embeddings.npz"
+        if ref_embeddings_path.exists():
+            ref_embeddings = dict(np.load(ref_embeddings_path))
+        else:
+            logger.warning(
+                "No precomputed ground-truth embeddings at %s; embedding the "
+                "reference volume on this run instead (see "
+                "precompute_ground_truth_embeddings.py).",
+                ref_embeddings_path,
+            )
 
     metrics = evaluate_pair(
         ground_truth_ct_def=ground_truth_ct_def,
@@ -355,16 +361,7 @@ def process(job):
     logger.info("report:")
     logger.info(report)
 
-    return {
-        "mae": metrics["mae"],
-        "psnr": metrics["psnr"],
-        "nmi": metrics["nmi"],
-        # "ncc": metrics["ncc"],
-        "lc2": metrics["lc2"],
-        # "cs_medsiglip": metrics["cs_medsiglip"],
-        "cs_anatomix": metrics["cs_anatomix"],
-        "cs_flexict": metrics["cs_flexict"],
-    }
+    return metrics
 
 
 def log_inputs():

@@ -27,24 +27,23 @@ RUN python -m pip install \
 
 ENV HF_HUB_OFFLINE=1
 ENV TRANSFORMERS_OFFLINE=1
+ENV GRAND_CHALLENGE_MAX_WORKERS=1
+ENV EMBED_DTYPE=float16
 
-COPY --chown=user:user ./pre_download/model_weights /opt/app/model_weights
 COPY --chown=user:user helpers.py /opt/app/
 COPY --chown=user:user metrics_utils.py /opt/app/
 COPY --chown=user:user evaluate.py /opt/app/
-COPY --chown=user:user similarity_models.py /opt/app/
-COPY --chown=user:user anatomix_network.py /opt/app/
 
-# uncomment to compute embeddings inside this image Include for precompute run
-# COPY --chown=user:user precompute_ground_truth_embeddings.py /opt/app/
+# Include for similarity run
+# COPY --chown=user:user ./pre_download/model_weights /opt/app/model_weights
+# COPY --chown=user:user anatomix_network.py /opt/app/
+# COPY --chown=user:user similarity_models.py /opt/app/
+# ENV HF_HOME="/opt/app/model_weights"
+# ENV MEDSIGLIP_LOCAL_DIR="/opt/app/model_weights/medsiglip"
 
-ENV GRAND_CHALLENGE_MAX_WORKERS=1
+# Include for precompute run
+COPY --chown=user:user precompute_ground_truth_embeddings.py /opt/app/
 
-ENV HF_HOME="/opt/app/model_weights"
-
-ENV EMBED_DTYPE=float16
-
-ENV MEDSIGLIP_LOCAL_DIR="/opt/app/model_weights/medsiglip"
 
 
 ENTRYPOINT ["python", "evaluate.py"]
