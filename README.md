@@ -80,7 +80,7 @@ These metrics ask whether the reconstructed Hounsfield units are correct, which 
 
 These metrics check that the reconstruction is **spatially faithful to the original CBCT anatomy**, catching distortion, warping, or hallucinated structure independently of absolute intensity. Because they compare the reconstruction against the CBCT it was derived from (reconstructed via RTK for real and simulated cases), they are unaffected by the CT-CBCT registration mismatch above.
 
-* **Linear Correlation of Linear Combination (LC2)**: measures how well the reconstructed CBCT can be explained, patch by patch, as a linear combination of the reconstruction's intensity and its gradient magnitude. This makes it robust to the intensity differences expected between a reconstruction and its source CBCT. Both volumes are z-scored inside the FOV mask. higher is better.
+* **Linear Correlation of Linear Combination (LC2)**: measures how well the reconstructed CBCT can be explained, patch by patch, as a linear combination of the reconstruction's intensity and its gradient magnitude. This makes it robust to the intensity differences expected between a reconstruction and its source CBCT. Both volumes are z-scored inside the FOV mask. Higher is better.
 * **Normalized Mutual Information (NMI)**: measures shared information between images without assuming a linear intensity relationship, which makes it robust to the intensity differences expected between a reconstruction and its source CBCT (256 histogram bins). Higher is better.
 
 Both are computed inside the FOV mask. As the reconstructed CBCT can carry artifacts such as saturation and streak artifacts, these metrics will also reward images that reproduce those artifacts. The combination of groups is therefore important, which leads to the third group.
@@ -92,8 +92,7 @@ Intensity and geometry metrics can both look healthy while a reconstruction stil
 Shared preprocessing: everything outside the FOV mask is set to air (-1024 HU), and both volumes are resampled (trilinear) to one **192 x 192 x 192** cube that both encoders see. The cube is divided into **8 x 8 x 8 voxel patches** (24 x 24 x 24 patches). For each patch, the features are averaged with the fraction of each voxel / token inside the mask as weight; patches that are less than half inside the mask are ignored. The reference's mean patch feature is subtracted from both volumes, and the score is the mean cosine similarity over the remaining patches.
 
 * **CS_Anatomix**: dense, voxel-wise features (16) of the frozen [anatomix](https://github.com/neel-dey/anatomix) 3D U-Net, on the cube clipped to -1024..3071 HU and scaled to [0, 1]; averaged within each 8 x 8 x 8 patch. Higher is better.
-* **CS_FlexiCT**: cosine similarity of embeddings from the frozen [FlexiCT-3D](https://github.com/ricklisz/FlexiCT) encoder, computed on the **whole volume**. The volume is clipped to -1000..1000 HU, z-scored, resized to a **128 x 128 x 128** cube (trilinear) and embedded once. Higher is better.
-* **CS_FlexiCT**: patch tokens (864 , one per 8 x 8 x 8 voxels) of the frozen [FlexiCT-3D](https://github.com/ricklisz/FlexiCT) encoder, on the cube clipped to -1000..1000 HU and z-scored. The tokens are compared as they are (no further pooling); the CLS token is not used. Higher is better.
+* **CS_FlexiCT**: patch tokens (864 , one per 8 x 8 x 8 voxels) of the frozen [FlexiCT-3D](https://github.com/ricklisz/FlexiCT) encoder, on the cube clipped to -1000..1000 HU and z-scored. The tokens are compared as they are (no further pooling). Higher is better.
 
 Both encoders run in **fp16** (`EMBED_DTYPE=float16`); the reference features are precomputed with the same setting.
 
